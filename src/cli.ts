@@ -8,6 +8,8 @@ import { revisionRegister } from "./review/revisions.js";
 import { balances,cutEdges } from "./review/balance.js";
 import { compareIssues } from "./review/compare.js";
 import { explain,fieldFilter,inspect,preview,trace } from "./review/report.js";
+import { errataRegister } from "./review/errata.js";
+import { reconcile,readDelivery,verifyDelivery } from "./review/reconcile.js";
 
 const schema = {
   policy:{type:"string"},
@@ -28,7 +30,8 @@ const schema = {
   depth:{type:"string",default:"4"},
 } as const;
 type Opts=Partial<Record<keyof typeof schema,string>>;
-const commands=["preview","explain","route","field","issue","verify","original","compare","partners","balance","edges","revisions"];
+const commands=["preview","explain","route","field","issue","verify","original","compare","partners",
+  "balance","edges","revisions","errata","reconcile","delivery"];
 
 function required(args: Opts,key: keyof Opts) {
   const value=args[key];
@@ -55,6 +58,33 @@ export async function run(args: string[]) {
   const {values}=parseArgs({args:tail,options:schema});
   if (operation==="compare") {
     write(compareIssues(await saved(values,"prior"),await saved(values,"archive")));
+    return 0;
+  }
+  if (operation==="delivery") {
+    const delivery = readDelivery(await saved(values,"archive"));
+    const check = verifyDelivery(delivery);
+    write({checksum:check.checksum,verified:check.verified,
+      issues:[delivery.body.issues.old.issue,delivery.body.issues.next.issue],
+      workMovements:delivery.body.workMovements.length,citationMovements:delivery.body.citationMovements.length});
+    return check.verified ? 0:3;
+  }
+  if (operation==="reconcile") {
+    const files = await load(required(values,"manifest"),decimal(values.width!,"width"));
+    const delivery = reconcile({
+      oldArchive:await saved(values,"prior"),
+      nextArchive:await saved(values,"archive"),
+      files,
+      cutoff:decimal(required(values,"cutoff"),"reconciliation cutoff"),
+    });
+    const check = verifyDelivery(delivery);
+    if (!check.verified) throw new Error("linked delivery is incomplete; refusing to publish");
+    await publish(required(values,"out"),delivery);
+    write({checksum:delivery.checksum,cutoff:delivery.body.cutoff,
+      old:delivery.body.issues.old.issue,next:delivery.body.issues.next.issue,
+      workMovements:delivery.body.workMovements.map(row=>({
+        work:row.work,direction:row.direction,exitedIssue:row.exitedIssue,enteredIssue:row.enteredIssue,
+      })),
+      citationMovements:delivery.body.citationMovements.map(row=>({citation:row.citation,move:row.move}))});
     return 0;
   }
   const files=await load(required(values,"manifest"),decimal(values.width!,"width"));
@@ -107,6 +137,10 @@ export async function run(args: string[]) {
   }
   if (operation==="revisions") {
     write(revisionRegister(view,values.issuer ?? null));
+    return 0;
+  }
+  if (operation==="errata") {
+    write(errataRegister(view,values.issuer ?? null));
     return 0;
   }
   const archive=issue(view,required(values,"name"));

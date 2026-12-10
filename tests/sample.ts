@@ -31,6 +31,13 @@ export function retire(id: string,target: string,version=2,note="已撤回") {
   return {kind:"retire",id,target,version,note};
 }
 
+export function erratum(id: string,target: string,fields: Record<string,unknown> = {}) {
+  return {
+    kind:"errata",id,version:1,target,targetVersion:1,field:"Sky",
+    correctedYear:2025,effectiveMinute:40,source:"年鉴更正页 第 7 栏",...fields,
+  };
+}
+
 export function fold(issuer: string,issue: string,minute: number,rows: unknown[]) {
   return pack({issuer,issue,minute},rows);
 }

@@ -1,5 +1,5 @@
 import { compare, count, key } from "../corpus/fields.js";
-import type { Current, Work } from "../corpus/records.js";
+import type { EffectiveWork } from "../corpus/replay.js";
 import { shareWeight, UNIT } from "./ledger.js";
 import type { Inspection } from "./report.js";
 import type { Location } from "../stream/folds.js";
@@ -8,7 +8,7 @@ interface PartnerRecord {
   id: string;
   works: number;
   fields: Map<string, number>;
-  workExamples: { work:string; year:number; location:Location }[];
+  workExamples: { work:string; year:number; effectiveYear:number; location:Location }[];
 }
 
 interface Scope {
@@ -33,13 +33,13 @@ function possible(data: Inspection, institution: string, field: string | null) {
   }
 }
 
-function relevant(work: Current<Work>,scope: Scope) {
+function relevant(work: EffectiveWork,scope: Scope) {
   return work.affiliations.includes(scope.institution) &&
     (scope.field===null || work.field===scope.field);
 }
 
-function example(work: Current<Work>) {
-  return { work:work.id,year:work.year,location:work.location };
+function example(work: EffectiveWork) {
+  return { work:work.id,year:work.year,effectiveYear:work.effectiveYear,location:work.location };
 }
 
 class Network {
@@ -48,11 +48,11 @@ class Network {
 
   constructor(private readonly scope: Scope) {}
 
-  add(work: Current<Work>) {
+  add(work: EffectiveWork) {
     if (!relevant(work,this.scope)) return;
     this.totals.all++;
     this.totals.contribution += shareWeight(work.affiliations,this.scope.institution);
-    const partners = work.affiliations.filter(name=>name!==this.scope.institution);
+    const partners = work.affiliations.filter((name:string)=>name!==this.scope.institution);
     if (!partners.length) {
       this.totals.sole++;
       return;
@@ -61,7 +61,7 @@ class Network {
     for (const id of partners) this.participated(id,work);
   }
 
-  private participated(id: string,work: Current<Work>) {
+  private participated(id: string,work: EffectiveWork) {
     const row: PartnerRecord = this.collaboration.get(id) ?? {id,works:0,fields:new Map(),workExamples:[]};
     row.works++;
     row.fields.set(work.field,(row.fields.get(work.field) ?? 0)+1);

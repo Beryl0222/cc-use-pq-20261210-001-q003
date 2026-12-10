@@ -63,7 +63,19 @@ export interface Retire {
   note: string;
 }
 
-export type Entry = Work | Citation | Retire;
+export interface Errata {
+  kind: "errata";
+  id: string;
+  version: number;
+  target: string;
+  targetVersion: number;
+  field: string;
+  correctedYear: number;
+  effectiveMinute: number;
+  source: string;
+}
+
+export type Entry = Work | Citation | Retire | Errata;
 export type Current<T extends Entry> = T & { location: Reading["location"]; minute:number };
 export type Type = "work" | "cite";
 
@@ -93,17 +105,35 @@ export function decode(raw: unknown): Entry {
     if (row.target!=="work" && row.target!=="cite") throw new Error("retirement requires a recognised target");
     return { kind:row.kind,id,version,target:row.target,note:label(row.note,"retirement note") };
   }
+  if (row.kind==="errata") {
+    allowed(row,["kind","id","version","target","targetVersion","field","correctedYear",
+      "effectiveMinute","source"],"erratum");
+    return {
+      kind:row.kind,id,version,
+      target:key(row.target,"corrected work"),
+      targetVersion:count(row.targetVersion,"corrected work version",1,99999),
+      field:key(row.field,"subject field"),
+      correctedYear:count(row.correctedYear,"corrected publication year",1900,2300),
+      effectiveMinute:count(row.effectiveMinute,"review effective minute"),
+      source:label(row.source,"erratum source"),
+    };
+  }
   throw new Error("unrecognized entry kind");
 }
 
 export function identity(e: Entry) {
-  return (e.kind==="retire" ? e.target : e.kind)+"/"+e.id;
+  if (e.kind==="retire") return e.target+"/"+e.id;
+  if (e.kind==="errata") return "errata/"+e.id;
+  return e.kind+"/"+e.id;
 }
 
 export function validate(e: Entry, owner: Institution, p: Policy) {
   if (e.kind==="work") {
     if (!owner.fields.includes(e.field)) return "issuer has no authority for field";
     if (e.affiliations.some(id=>!p.institutions.some(row=>row.id===id))) return "unregistered affiliation";
+  }
+  if (e.kind==="errata" && !owner.fields.includes(e.field)) {
+    return "issuer has no authority for field";
   }
   return null;
 }

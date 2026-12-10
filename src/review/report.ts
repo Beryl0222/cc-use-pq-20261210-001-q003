@@ -18,10 +18,10 @@ export function query(raw: unknown): Query {
   return { first,last:count(row.last,"last year",first,2300),cutoff:count(row.cutoff,"received through") };
 }
 
-export function inspect(rules: unknown, files: FileResult[], value: unknown) {
+export function inspect(rules: unknown, files: FileResult[], value: unknown, replayOptions?: {includeErrata?:boolean}) {
   const settings = policy(rules);
   const requested = query(value);
-  const corpus = replay(settings,files,requested.cutoff);
+  const corpus = replay(settings,files,requested.cutoff,replayOptions);
   const network = graph(corpus,requested);
   return { settings,requested,corpus,network,summary:summarise(settings,network) };
 }
@@ -55,6 +55,10 @@ export function explain(data: Inspection, id: unknown) {
   const work = data.corpus.works.get(workID);
   const view = {
     active:work ?? null,
+    effectiveYear:work?.effectiveYear ?? null,
+    originalYear:work?.originalYear ?? null,
+    correction:work?.correction ?? null,
+    errata:data.corpus.errata.filter(row=>row.target===workID),
     shares:work ? shares(work.affiliations) : [],
     related:data.network.links.filter(link=>link.from.id===workID||link.to.id===workID)
       .map(row=>({from:row.from.id,to:row.to.id,proof:row.proof.location,mirrors:row.mirrors.map(e=>e.location)})),
@@ -75,6 +79,7 @@ export function preview(data: Inspection) {
     sources:data.corpus.sources,
     loose:data.corpus.loose,
     exclusions:data.network.excluded,
+    errata:data.corpus.errata,
   };
 }
 

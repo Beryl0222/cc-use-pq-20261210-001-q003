@@ -1,6 +1,6 @@
 import { compare, key } from "./fields.js";
-import type { Citation, Current, Work } from "./records.js";
-import type { Corpus } from "./replay.js";
+import type { Citation, Current } from "./records.js";
+import type { Corpus, EffectiveWork } from "./replay.js";
 
 export interface Period {
   first: number;
@@ -8,8 +8,8 @@ export interface Period {
 }
 export interface Link {
   id: string;
-  from: Current<Work>;
-  to: Current<Work>;
+  from: EffectiveWork;
+  to: EffectiveWork;
   proof: Current<Citation>;
   mirrors: Current<Citation>[];
 }
@@ -23,13 +23,13 @@ export interface Excluded {
 
 export interface Graph {
   period: Period;
-  measured: Current<Work>[];
+  measured: EffectiveWork[];
   links: Link[];
   excluded: Excluded[];
 }
 
-export function inPeriod(work: Current<Work>, interval: Period) {
-  return work.year>=interval.first && work.year<=interval.last;
+export function inPeriod(work: EffectiveWork, interval: Period) {
+  return work.effectiveYear>=interval.first && work.effectiveYear<=interval.last;
 }
 
 function absent(cite: Current<Citation>, reason: Excluded["reason"]): Excluded {

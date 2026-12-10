@@ -1,7 +1,7 @@
 import type { FileResult, Fold, Location } from "../stream/folds.js";
 import type { Range } from "../stream/sequence.js";
 import { compare, unique } from "./fields.js";
-import { decode, identity, validate, type Citation, type Current, type Entry, type Policy, type Work } from "./records.js";
+import { decode, identity, validate, type Citation, type Current, type Entry, type Errata, type Policy, type Work } from "./records.js";
 
 export type Intake = "chosen" | "mirror" | "competition" | "incomplete" | "unregistered";
 export interface Source {
@@ -24,9 +24,43 @@ export interface Decision {
   detail?: string;
   prior?: Location;
 }
+
+export type PendingReason = "superseded_version" | "target_missing";
+export type ErrataState = "applied" | "scheduled" | "pending";
+
+export interface CorrectionRef {
+  id: string;
+  version: number;
+  correctedYear: number;
+  effectiveMinute: number;
+  location: Location;
+}
+
+export interface ErrataRecord {
+  id: string;
+  version: number;
+  target: string;
+  targetVersion: number;
+  field: string;
+  correctedYear: number;
+  effectiveMinute: number;
+  source: string;
+  receivedMinute: number;
+  location: Location;
+  state: ErrataState;
+  reason?: PendingReason;
+}
+
+export interface EffectiveWork extends Current<Work> {
+  effectiveYear: number;
+  originalYear: number;
+  correction: CorrectionRef | null;
+}
+
 export interface Corpus {
-  works: Map<string,Current<Work>>;
+  works: Map<string,EffectiveWork>;
   citations: Map<string,Current<Citation>>;
+  errata: ErrataRecord[];
   outcomes: Decision[];
   sources: Source[];
   loose: {source:string;faults:FileResult["faults"]}[];
@@ -156,10 +190,105 @@ class Book {
   }
 }
 
-export function replay(policy: Policy, files: FileResult[], until: number): Corpus {
+class ErrataBook {
+  private readonly active = new Map<string,Current<Errata>>();
+  constructor(private readonly races: ReadonlyMap<string,Set<string>>) {}
+
+  apply(row: Current<Errata>): Decision {
+    const reference = identity(row);
+    const predecessor = this.active.get(reference);
+    const base = { reference,version:row.version,location:row.location,minute:row.minute,
+      ...(predecessor ? {prior:predecessor.location}: {}) };
+    if (predecessor && predecessor.location.issuer!==row.location.issuer) return {...base,state:"different_owner"};
+    if (this.races.get(contest(row))!.size>1) return {...base,state:"conflict"};
+    if (predecessor && row.version<=predecessor.version) {
+      return {...base,state:row.version===predecessor.version && row.location.hash===predecessor.location.hash ?
+        "duplicate":"older"};
+    }
+    if (row.version!==(predecessor?.version ?? 0)+1) return {...base,state:"gap"};
+    this.active.set(reference,row);
+    return {...base,state:predecessor ? "revised":"applied"};
+  }
+
+  export() {
+    return [...this.active.values()].sort((a,b)=>compare(a.id,b.id)||a.version-b.version);
+  }
+}
+
+function resolveErrata(entries: Current<Errata>[], works: Map<string,Current<Work>>, until: number) {
+  const records = new Map<string,ErrataRecord>();
+  const activeByWork = new Map<string,Current<Errata>[]>();
+  for (const row of entries) {
+    const record: ErrataRecord = {
+      id:row.id,version:row.version,target:row.target,targetVersion:row.targetVersion,
+      field:row.field,correctedYear:row.correctedYear,effectiveMinute:row.effectiveMinute,
+      source:row.source,receivedMinute:row.minute,location:row.location,state:"pending",
+    };
+    const active = works.get(row.target);
+    if (!active || active.version!==row.targetVersion) {
+      record.reason = active ? "superseded_version":"target_missing";
+    } else if (row.effectiveMinute>until) {
+      record.state = "scheduled";
+      const bucket = activeByWork.get(row.target) ?? [];
+      bucket.push(row);
+      activeByWork.set(row.target,bucket);
+    } else {
+      record.state = "applied";
+      const bucket = activeByWork.get(row.target) ?? [];
+      bucket.push(row);
+      activeByWork.set(row.target,bucket);
+    }
+    records.set(row.id+"/"+row.version,record);
+  }
+  const effective = new Map<string,Current<Errata>>();
+  for (const [target,bucket] of activeByWork) {
+    const usable = bucket.filter(row=>row.effectiveMinute<=until);
+    if (!usable.length) continue;
+    usable.sort((a,b)=>b.effectiveMinute-a.effectiveMinute || b.minute-a.minute ||
+      compare(a.id,b.id) || a.version-b.version);
+    effective.set(target,usable[0]);
+  }
+  return { records:[...records.values()].sort((a,b)=>compare(a.id,b.id)||a.version-b.version), effective };
+}
+
+export interface ReplayOptions {
+  includeErrata?: boolean;
+}
+
+export function replay(policy: Policy, files: FileResult[], until: number, options: ReplayOptions = {}): Corpus {
+  const includeErrata = options.includeErrata ?? true;
   const {active,dispositions,loose} = collect(files,policy,until);
   const {current,invalid} = readAccepted(policy,active);
-  const book = new Book(candidates(current));
-  const outcomes = [...invalid,...current.map(row=>book.apply(row))];
-  return { ...book.export(),outcomes,sources:dispositions,loose };
+  const races = candidates(current);
+  const book = new Book(races);
+  const errataBook = new ErrataBook(races);
+  const decisions: Decision[] = [];
+  for (const row of current) {
+    decisions.push(row.kind==="errata" ? errataBook.apply(row) : book.apply(row));
+  }
+  const outcomes = [...invalid,...decisions];
+  const exported = book.export();
+  const acceptedErrata = errataBook.export();
+  if (!includeErrata) {
+    const works = new Map<string,EffectiveWork>();
+    for (const [id,work] of exported.works) {
+      works.set(id,{...work,effectiveYear:work.year,originalYear:work.year,correction:null});
+    }
+    return { works,citations:exported.citations,errata:[],outcomes,sources:dispositions,loose };
+  }
+  const {records,effective} = resolveErrata(acceptedErrata,exported.works,until);
+  const works = new Map<string,EffectiveWork>();
+  for (const [id,work] of exported.works) {
+    const chosen = effective.get(id);
+    works.set(id, chosen ? {
+      ...work,
+      originalYear:work.year,
+      effectiveYear:chosen.correctedYear,
+      correction:{
+        id:chosen.id,version:chosen.version,correctedYear:chosen.correctedYear,
+        effectiveMinute:chosen.effectiveMinute,location:chosen.location,
+      },
+    } : {...work,effectiveYear:work.year,originalYear:work.year,correction:null});
+  }
+  return { works,citations:exported.citations,errata:records,outcomes,sources:dispositions,loose };
 }

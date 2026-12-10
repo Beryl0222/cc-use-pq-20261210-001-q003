@@ -1,6 +1,7 @@
 import { compare } from "../corpus/fields.js";
 import type { Graph,Link } from "../corpus/graph.js";
-import type { Current,Policy,Work } from "../corpus/records.js";
+import type { Policy } from "../corpus/records.js";
+import type { EffectiveWork } from "../corpus/replay.js";
 
 export const UNIT = 10000;
 
@@ -61,7 +62,7 @@ class Ledger {
     return fresh;
   }
 
-  private assign(work: Current<Work>, use:(tally:Tally,row:InstitutionTotals,units:number)=>void) {
+  private assign(work: EffectiveWork, use:(tally:Tally,row:InstitutionTotals,units:number)=>void) {
     const tally = this.area(work.field);
     for (const {institution,units} of shares(work.affiliations)) {
       use(tally,this.institution(tally,institution),units);
@@ -69,7 +70,7 @@ class Ledger {
     return tally;
   }
 
-  work(work: Current<Work>) {
+  work(work: EffectiveWork) {
     this.assign(work,(tally,row,units)=>{
       row.contributions += units;
       row.works++;
